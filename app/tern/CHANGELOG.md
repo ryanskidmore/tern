@@ -60,6 +60,10 @@ versions (`src/changelog.rs`).
 - Turkish: more of the interface is translated, including the disassembler, explorer and widgets
 - Font pickers on Windows and Linux list fonts by their names in Tern's language first, and find them by English name too
 
+#### Tabs
+
+- Working tabs have a color of their own, easy to tell from failed ones, and an agent that finished out of sight keeps a green check until you view it
+
 #### macOS
 
 - Tern uses about 7 MB less memory for the system font
