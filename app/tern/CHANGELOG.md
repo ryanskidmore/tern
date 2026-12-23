@@ -127,9 +127,11 @@ versions (`src/changelog.rs`).
 - A long note on an answered `ask` question ran past the edge of its card
 - The copy icon covered the last characters of a device code when signing in
 - A notification during a reply could leave its Copy button and turn summary covering the request metrics
+- The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
 
 #### Tabs
 
+- A tab didn't show that its agent rang the bell when you had already seen that agent finish
 - Changing a tab's vCPU or RAM limit started its omp or agent chat over instead of going on with the open session
 - Moving a tab into the empty session you were in left the window blank until you clicked the tab
 - With side tabs and remote hosts attached, Next tab across sessions and Previous tab across sessions could jump out of the sidebar's order

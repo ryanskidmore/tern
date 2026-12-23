@@ -9,7 +9,7 @@
 /* ---------- a state's colors (fleet.rs `Status`), one definition for the whole fleet (the tray's
    cards, segments, dots and counts, the Tape, agent rows and threads, chips, receipts, the
    composer's addressee): --fleet-c tints and draws, --fleet-ink writes. Running is the accent,
-   not --live (Tern derives that warm in its themes, where it would read as a warning) */
+   not --live, which is orange in some of Tern's themes and blue or cyan in others */
 @scope (.sf-region) {
 	:is(
 		.sf-fleet,
