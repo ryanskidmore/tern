@@ -1501,6 +1501,22 @@ fn live(orange: Rgb8, blue: Rgb8, cyan: Rgb8, taken: [Rgb8; 4], bg: Rgb8) -> Rgb
 	lch(l, 0.13, h).with_contrast(bg, 4.5)
 }
 
+/// Halfway from `accent` to `live` round the hue circle, on the arc that
+/// stays clear of green: an agent's glow (`themes.css`) runs through it, and
+/// green would read as done.
+fn glow_mid(accent: Rgb8, live: Rgb8) -> Rgb8 {
+	/// Between [`HUES`]' yellow and green; exactly one arc crosses it.
+	const LIME: f64 = 118.0;
+	let (Oklch([l1, c1, h1]), Oklch([l2, c2, h2])) = (accent.to_oklch(), live.to_oklch());
+	let up = (h2 - h1).rem_euclid(360.0);
+	let arc = if (LIME - h1).rem_euclid(360.0) < up {
+		up - 360.0
+	} else {
+		up
+	};
+	lch(f64::midpoint(l1, l2), f64::midpoint(c1, c2), (h1 + arc / 2.0).rem_euclid(360.0))
+}
+
 /// The theme's orange, the hue ANSI lacks: the palette color nearest it
 /// (catppuccin's peach, nord's aurora orange), else the theme's own `red`
 /// and `yellow` blended.
@@ -1912,6 +1928,7 @@ impl Variant {
 		[
 			("--live", c.live),
 			("--live-fill", c.live.with_contrast(Rgb8::WHITE, 4.5)),
+			("--tn-glow-mid", glow_mid(c.accent, c.live)),
 			("--bg-1", bg1),
 			("--tn-bg-2", bg2),
 			("--bg-4", bg4),
@@ -2575,6 +2592,20 @@ mod tests {
 		);
 		let (_, v) = derive(&warned);
 		assert!(hue_gap(v.chrome.live.to_oklch().0[2], v.chrome.status[2].to_oklch().0[2]) >= 15.0);
+	}
+
+	#[test]
+	fn an_agents_glow_goes_round_green() {
+		let mid = |accent: u32, live: u32| {
+			glow_mid(Rgb8::from_u32(accent), Rgb8::from_u32(live))
+				.to_oklch()
+				.0[2]
+		};
+		// Teal to orange through violet, pink to cyan through violet, purple
+		// to blue the short way.
+		assert!((290.0..340.0).contains(&mid(0x00_b4_c8, 0xfb_91_57)));
+		assert!((270.0..330.0).contains(&mid(0xe9_53_78, 0x26_bb_d9)));
+		assert!((260.0..310.0).contains(&mid(0xcb_a6_f7, 0x89_b4_fa)));
 	}
 
 	#[test]
