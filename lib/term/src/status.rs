@@ -597,7 +597,8 @@ fn text(value: &[u8], (encoded, decoded): (usize, usize)) -> Option<String> {
 /// Whether `c` is a direction override or another invisible formatting
 /// character that could disguise text shown outside the grid. Joiners stay:
 /// emoji sequences and some scripts need them.
-const fn invisible(c: char) -> bool {
+#[must_use]
+pub const fn invisible(c: char) -> bool {
 	matches!(
 		c,
 		'\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'

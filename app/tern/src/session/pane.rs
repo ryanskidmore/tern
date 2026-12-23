@@ -1047,9 +1047,10 @@ pub struct PaneSignals {
 	pub since:        Option<jiff::Timestamp>,
 	/// Progress the program reported (OSC 9;4): state and percent.
 	pub progress:     Option<(ProgressState, u8)>,
-	/// Its program's status records as the tabs last read them, while
-	/// [`Settings::tab_activity`] shows what they say.
-	pub(super) told:  Records,
+	/// What its tab's line could read of its program's status records at the
+	/// last poll ([`crate::attention::line_hash`]), while
+	/// [`Settings::tab_activity`] shows it.
+	pub(super) line:  u64,
 }
 
 /// What views other than a pane's surface views read of its program's
@@ -1169,7 +1170,7 @@ impl Pane {
 				failure_seen: false,
 				since:        None,
 				progress:     None,
-				told:         Records::default(),
+				line:         0,
 			},
 			ended: None,
 			body: Body::Program,

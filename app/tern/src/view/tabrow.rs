@@ -2,7 +2,10 @@
 //! Events carry a tab id: neither a reorder nor a move to another session
 //! invalidates the listeners on a retained button.
 
-use std::{borrow::Borrow, rc::Rc};
+use std::{
+	borrow::{Borrow, Cow},
+	rc::Rc,
+};
 
 use stencil_i18n::tr;
 use stencil_kit::Kbd;
@@ -16,7 +19,7 @@ use super::{
 	tabdrag::{self, List},
 };
 use crate::{
-	attention::{record_text, told},
+	attention::{one_line, read_first, record_text},
 	inbox::Kind,
 	limits::Limits,
 	session::{Alert, Session, TabColor},
@@ -34,9 +37,15 @@ pub(super) struct Line {
 	mark:     Mark,
 }
 
-/// What a card's line is made of: its mark, what its program says and what
-/// it is blocked on.
-type Told<'a> = (Mark, Option<&'a str>, Option<Blocker>);
+/// What one card gives a [`Line`].
+struct Source<'a> {
+	/// Its mark.
+	mark:    Mark,
+	/// What its program says.
+	text:    Option<Cow<'a, str>>,
+	/// What its program is blocked on.
+	blocker: Option<Blocker>,
+}
 
 impl Line {
 	/// The line of the most pressing of `deck`'s cards that has one, the
@@ -45,56 +54,64 @@ impl Line {
 		if !s.settings.tab_activity {
 			return None;
 		}
-		let (mark, said, blocker) = deck
+		let Source { mark, text, blocker } = deck
 			.cards
 			.iter()
-			.filter_map(|card| Self::told(s, card))
-			.min_by_key(|&(mark, ..)| mark)?;
-		let text = said.map_or_else(
+			.filter_map(|card| Self::source(s, card))
+			.min_by_key(|source| source.mark)?;
+		let own = text.is_some();
+		let text = text.map_or_else(
 			|| match blocker {
 				Some(Blocker::Permission) => tr!("stage.deck.needs_approval").into_owned(),
 				Some(Blocker::Question) => tr!("stage.deck.has_a_question").into_owned(),
 				Some(Blocker::Auth) => tr!("stage.deck.needs_sign_in").into_owned(),
 				None => mark.sentence(),
 			},
-			str::to_owned,
+			Cow::into_owned,
 		);
-		Some(Self { text, own: said.is_some(), mark })
+		Some(Self { text, own, mark })
 	}
 
-	/// What `card`'s line says; `None` when its mark is a plain command's or
+	/// What `card` gives a line; `None` when its mark is a plain command's or
 	/// a bell's, or it has none.
-	fn told<'a>(s: &'a Session, card: &Card) -> Option<Told<'a>> {
+	fn source<'a>(s: &'a Session, card: &Card) -> Option<Source<'a>> {
 		let mark = card.mark?;
 		let pane = s.pane(card.pane)?;
 		let (records, alert) = (pane.statuses(), pane.signals.alert);
 		let in_state = |state| records.filter(|r| r.iter().any(|r| r.state == state));
-		let said = |state| told(records?, state, record_text);
-		let (said, blocker) = match mark {
-			Mark::Waiting => match in_state(State::Blocked) {
-				Some(blocked) => (said(State::Blocked), told(blocked, State::Blocked, |r| r.blocker)),
-				// A program that reports no status waits by its notification.
-				None => (
-					s.inbox
-						.entries()
-						.iter()
-						.find(|e| e.pane == card.pane && e.kind() == Kind::Waiting)
-						.map(|e| e.detail.trim())
-						.filter(|text| !text.is_empty()),
-					None,
-				),
+		let reported = |state| read_first(records?, state, record_text).map(Cow::Borrowed);
+		let unseen = |kind| {
+			let mut entries = s.inbox.entries().iter();
+			entries.find(|e| e.pane == card.pane && e.kind() == kind)
+		};
+		// A command's end replaces the alert of the program it ran and a prompt
+		// ends its reporting, but its last record and inbox entry stay. OSC 9;4
+		// leaves no record behind.
+		let outlived = |state, kind| in_state(state).is_some() && unseen(kind).is_some();
+		let (text, blocker) = match mark {
+			Mark::Waiting => {
+				if let Some(blocked) = in_state(State::Blocked) {
+					(reported(State::Blocked), read_first(blocked, State::Blocked, |r| r.blocker))
+				} else {
+					// A program that reports no status waits by its notification.
+					let notice = unseen(Kind::Waiting).map(|e| one_line(&e.detail));
+					(notice.filter(|text| !text.is_empty()).map(Cow::Owned), None)
+				}
 			},
 			Mark::Failed
 				if alert == Some(Alert::Failed)
-					|| in_state(State::Error).is_some_and(Records::reported) =>
+					|| in_state(State::Error).is_some_and(Records::reported)
+					|| outlived(State::Error, Kind::Failed) =>
 			{
-				(said(State::Error), None)
+				(reported(State::Error), None)
 			},
-			Mark::Working if !card.still => (said(State::Working), None),
-			Mark::Done if alert == Some(Alert::Finished) => (said(State::Done), None),
+			Mark::Working if !card.still => (reported(State::Working), None),
+			Mark::Done if alert == Some(Alert::Finished) || outlived(State::Done, Kind::Finished) => {
+				(reported(State::Done), None)
+			},
 			Mark::Failed | Mark::Working | Mark::Done | Mark::Bell => return None,
 		};
-		Some((mark, said, blocker))
+		Some(Source { mark, text, blocker })
 	}
 }
 
@@ -515,7 +532,9 @@ mod tests {
 		s.record(id, Alert::Bell, String::from("zsh"));
 		s.record(id, Alert::Waiting, String::from("Build ready: Check it"));
 		assert_eq!(line(&s), Some(own("Build ready: Check it")));
-		s.record(id, Alert::Waiting, String::new());
+		s.record(id, Alert::Waiting, String::from("Allow\r\n\t \u{202e}edit?\u{200b} \u{2066}\n"));
+		assert_eq!(line(&s), Some(own("Allow edit?")), "one line, nothing disguised");
+		s.record(id, Alert::Waiting, String::from(" \n\u{202e}"));
 		assert_eq!(line(&s), Some(words("Waiting for you")));
 		s.clear_alert(id);
 		assert_eq!(line(&s), None, "seen");
@@ -529,6 +548,55 @@ mod tests {
 		assert_eq!(line(&s), None, "seen");
 		s.record(id, Alert::Failed, String::from("Rate limited"));
 		assert_eq!(line(&s), Some(own("Rate limited")));
+	}
+
+	/// The line of a pane out of sight, with its card marked `mark`, after a
+	/// shell command long enough to alert printed `output`, exited with
+	/// `status` and gave way to a prompt; then once that was seen and a plain
+	/// command ended the same way.
+	fn after_a_command(output: &str, status: i32, mark: Mark) -> [Option<(String, bool)>; 2] {
+		let (mut s, id) = session("");
+		s.set_window_focused(false);
+		let feed = stencil_term::Inbox::new();
+		s.pane_mut(id).expect("the pane").term =
+			Some(stencil_term::Terminal::remote(stencil_term::Screen::new(80, 24), Played, &feed));
+		let run = |s: &mut Session, output: &str| {
+			feed.push(b"\x1b]133;A\x07$ \x1b]133;C;cmdline=run\x07");
+			s.poll();
+			let running = s.pane_mut(id).expect("the pane").commands.running.as_mut();
+			running.expect("a command").started -= std::time::Duration::from_secs(60);
+			feed.push(output.as_bytes());
+			s.poll();
+			feed.push(format!("\x1b]133;D;{status}\x07").as_bytes());
+			s.poll();
+			feed.push(b"\x1b]133;A\x07$ ");
+			s.poll();
+			assert_eq!(s.pane(id).and_then(|p| p.signals.alert), Some(Alert::Done(status)));
+			let mut deck = Deck::of(s, &s.tabs[0]);
+			deck.cards[0].mark = Some(mark);
+			Line::of(s, &deck).map(|l| (l.text, l.own))
+		};
+		let first = run(&mut s, output);
+		s.clear_alert(id);
+		[first, run(&mut s, "")]
+	}
+
+	/// What an agent run from a shell ended with outlives its command, until
+	/// it is seen; a plain command's end says nothing, whatever progress it
+	/// showed.
+	#[test]
+	fn an_agents_unseen_end_outlives_its_command() {
+		let failed = |output: &str| after_a_command(output, 1, Mark::Failed);
+		assert_eq!(failed(&report("state=error", "Rate limited")), [Some(own("Rate limited")), None]);
+		assert_eq!(failed(&report("state=error", "")), [Some(words("Failed")), None]);
+		assert_eq!(failed("error: no such file"), [None, None]);
+		assert_eq!(failed("\x1b]9;4;1;50\x07\x1b]9;4;2;50\x07"), [None, None]);
+
+		let finished = |output: &str| after_a_command(output, 0, Mark::Done);
+		assert_eq!(finished(&report("state=done", "4 files")), [Some(own("4 files")), None]);
+		assert_eq!(finished(&report("state=done", "")), [Some(words("Finished")), None]);
+		assert_eq!(finished("done"), [None, None]);
+		assert_eq!(finished("\x1b]9;4;1;50\x07\x1b]9;4;0\x07"), [None, None]);
 	}
 
 	/// An unseen finish, marked as a card that keeps finishes marks it.

@@ -725,6 +725,13 @@ fn a_record_behind_the_current_one_changing_is_news_while_tabs_show_it() {
 	play(&mut s, WORKING);
 	assert_eq!(play(&mut s, DONE), Polled::State);
 	assert_ne!(play(&mut s, b"text"), Polled::State);
+
+	// Jobs behind a blocked agent: only what a line reads is news.
+	play(&mut s, b"\x1b]7501;state=working:id=a\x07\x1b]7501;state=blocked:msg=T2s/\x07");
+	let tokens =
+		b"\x1b]7501;state=working:id=job:tokens=5\x07\x1b]7501;state=working:id=a:progress=9\x07";
+	assert_ne!(play(&mut s, tokens), Polled::State);
+	assert_eq!(play(&mut s, b"\x1b]7501;state=working:id=a:msg=TWFpbg==\x07"), Polled::State);
 }
 
 #[test]

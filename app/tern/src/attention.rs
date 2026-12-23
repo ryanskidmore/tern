@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use stencil_term::{
 	Notification, Screen,
-	status::{Record, Records, State},
+	status::{Record, Records, State, invisible},
 	surface::{Document, Kind, Node},
 };
 
@@ -107,10 +107,9 @@ pub fn record_text(record: &Record) -> Option<&str> {
 		.filter(|text| !text.is_empty())
 }
 
-/// What `records` in `state` say, as `read` takes it from one of them: the
-/// root record's (the program itself), else the most recently updated
-/// child's that has it.
-pub fn told<'a, T>(
+/// What `read` takes from `records` in `state`: from the root record (the
+/// program itself), else from the most recently updated child that has it.
+pub fn read_first<'a, T>(
 	records: &'a Records,
 	state: State,
 	read: impl Fn(&'a Record) -> Option<T>,
@@ -126,6 +125,40 @@ pub fn told<'a, T>(
 				.filter_map(read)
 				.last()
 		})
+}
+
+/// A hash of all a tab's line can read of `records` ([`read_first`]), 0
+/// without any: what else a report updates (progress, tokens) leaves it be.
+pub fn line_hash(records: &Records) -> u64 {
+	if records.is_empty() {
+		return 0;
+	}
+	let read = [State::Blocked, State::Error, State::Working, State::Done].map(|state| {
+		(
+			records.iter().any(|r| r.state == state),
+			read_first(records, state, record_text),
+			read_first(records, state, |r| r.blocker),
+		)
+	});
+	stencil_hash::hash(read)
+}
+
+/// `text` on one line: whitespace and control characters collapsed to single
+/// spaces, invisible formatting dropped, as status reports arrive.
+pub fn one_line(text: &str) -> String {
+	let mut line = String::with_capacity(text.len());
+	let mut gap = false;
+	for c in text.chars().filter(|&c| !invisible(c)) {
+		if c.is_whitespace() || c.is_control() {
+			gap = !line.is_empty();
+			continue;
+		}
+		if std::mem::take(&mut gap) {
+			line.push(' ');
+		}
+		line.push(c);
+	}
+	line
 }
 
 /// A status report's task label and message for inboxes and notifications;
