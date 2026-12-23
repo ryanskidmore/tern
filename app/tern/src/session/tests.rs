@@ -734,6 +734,28 @@ fn a_record_behind_the_current_one_changing_is_news_while_tabs_show_it() {
 	assert_eq!(play(&mut s, b"\x1b]7501;state=working:id=a:msg=TWFpbg==\x07"), Polled::State);
 }
 
+/// The prompt after a failed agent's command is news while tabs show what
+/// agents say: a failure already seen ends with it, its record staying.
+#[test]
+fn the_prompt_ending_a_seen_failure_is_news_while_tabs_show_it() {
+	let mut s = session();
+	s.settings.tab_activity = true;
+	let id = s.focus_id().expect("a pane");
+	let feed = stencil_term::Inbox::new();
+	s.pane_mut(id).expect("the pane").term =
+		Some(Terminal::remote(stencil_term::Screen::new(80, 24), Played, &feed));
+	let play = |s: &mut Session, output: &[u8]| {
+		feed.push(output);
+		s.poll()
+	};
+	play(&mut s, b"\x1b]133;A\x07$ \x1b]133;C;cmdline=omp\x07");
+	play(&mut s, b"\x1b]7501;state=error:app=omp\x07");
+	assert!(s.inbox.is_empty(), "seen");
+	play(&mut s, b"\x1b]133;D;1\x07");
+	assert_eq!(play(&mut s, b"\x1b]133;A\x07$ "), Polled::State);
+	assert_eq!(s.pane(id).and_then(Pane::state), Some(State::Error), "its record stays");
+}
+
 #[test]
 fn an_agent_turn_ends_for_plugins_unless_a_prompt_waits_for_it() {
 	let mut s = session();
