@@ -29,8 +29,8 @@
 //! (`pageBg`, `cardBg`) but no terminal palette, so [`derive`] grows a
 //! [`Variant`] from them: the export page is the terminal background, the
 //! semantic tokens become the chrome (accent, `--ok`/`--bad`/`--warn`,
-//! `--t3`/`--t4` from `muted`/`dim`, `--live` from its orange) and the ANSI
-//! colors (red, green and
+//! `--t3`/`--t4` from `muted`/`dim`, `--live` from its orange, or its blue or
+//! cyan where that is taken) and the ANSI colors (red, green and
 //! yellow from `error`, `success` and `warning`; blue, magenta and cyan the
 //! theme's colors nearest those hues), every text color relit until it
 //! reads on the background.
@@ -1458,12 +1458,16 @@ const ORANGE_REACH: f64 = 15.0;
 
 /// Readable activity ink: the theme's orange when unoccupied, else a cool
 /// information hue distinct from focus, failure, warning and success.
+///
+/// It keeps further from the warning than from focus and failure: work that
+/// runs must not read as work that waits on you, and an orange beside an
+/// amber does.
 fn live(orange: Rgb8, blue: Rgb8, cyan: Rgb8, taken: [Rgb8; 4], bg: Rgb8) -> Rgb8 {
 	let taken = taken.map(|c| c.to_oklch());
 	let clearance = |h| {
 		taken
 			.iter()
-			.zip([15.0, 15.0, 15.0, 40.0])
+			.zip([15.0, 15.0, 40.0, 40.0])
 			.fold(180.0_f64, |gap, (t, min)| {
 				if t.0[1] < 0.05 {
 					gap
@@ -2564,34 +2568,42 @@ mod tests {
 	}
 
 	#[test]
-	fn running_work_takes_the_themes_orange_apart_from_the_accent() {
-		let live = |colors: &str| {
+	fn running_work_takes_the_themes_orange_apart_from_the_accent_and_the_warning() {
+		let derived = |warning: &str, colors: &str| {
 			let theme = json(&format!(
-				r##"{{"colors":{{"error":"#ff5f5f","success":"#5fd75f","warning":"#d7af5f",
+				r##"{{"colors":{{"error":"#ff5f5f","success":"#5fd75f","warning":"{warning}",
 				"thinkingHigh":"#d75fd7","text":"",{colors}}},
 				"export":{{"pageBg":"#101014"}}}}"##
 			));
-			derive(&theme).1.chrome.live
+			derive(&theme).1.chrome
 		};
+		let hue = |c: Rgb8| c.to_oklch().0[2];
+		// A warning well clear of orange, which leaves it to running work.
+		let lemon = "#d7d75f";
 		// The palette's own orange, not the red or yellow beside it.
-		assert_eq!(live(r##""accent":"#00d7ff","mdHeading":"#fe8019""##), Rgb8::from_u32(0xfe_80_19));
+		let own = derived(lemon, r##""accent":"#00d7ff","mdHeading":"#fe8019""##);
+		assert_eq!(own.live, Rgb8::from_u32(0xfe_80_19));
 		// None: the theme's red and yellow blended.
-		let blend = live(r##""accent":"#00d7ff""##);
-		assert!((40.0..70.0).contains(&blend.to_oklch().0[2]), "{blend}");
+		let blend = derived(lemon, r##""accent":"#00d7ff""##).live;
+		assert!((40.0..70.0).contains(&hue(blend)), "{blend}");
 		// When the accent occupies orange, the running dot reads cool even in
 		// a scheme whose other accent is magenta or green.
 		for second in ["#d75fd7", "#8ec07c"] {
-			let run = live(&format!(r##""accent":"#fe8019","borderAccent":"{second}""##));
-			assert!((185.0..=280.0).contains(&run.to_oklch().0[2]));
+			let run =
+				derived(lemon, &format!(r##""accent":"#fe8019","borderAccent":"{second}""##)).live;
+			assert!((185.0..=280.0).contains(&hue(run)), "{run}");
 		}
-		// An orange warning keeps it too: running work never looks warned.
-		let warned = json(
-			r##"{"colors":{"error":"#ff5f5f","success":"#5fd75f","warning":"#fe8019",
-			"accent":"#00d7ff","borderAccent":"#5f87ff","text":""},
-			"export":{"pageBg":"#101014"}}"##,
-		);
-		let (_, v) = derive(&warned);
-		assert!(hue_gap(v.chrome.live.to_oklch().0[2], v.chrome.status[2].to_oklch().0[2]) >= 15.0);
+		// An orange or amber warning turns it cool too, though the palette has
+		// an orange: running work never looks like work that waits on you.
+		for warning in ["#fe8019", "#d7af5f"] {
+			let warned = derived(
+				warning,
+				r##""accent":"#00d7ff","borderAccent":"#5f87ff","mdHeading":"#fe8019""##,
+			);
+			let run = warned.live;
+			assert!((185.0..=280.0).contains(&hue(run)), "{warning}: {run}");
+			assert!(hue_gap(hue(run), hue(warned.status[2])) >= 40.0, "{warning}: {run}");
+		}
 	}
 
 	#[test]

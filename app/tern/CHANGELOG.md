@@ -59,10 +59,11 @@ versions (`src/changelog.rs`).
 - Code spans in commit messages show as chips and copy with their backticks
 - Turkish: more of the interface is translated, including the disassembler, explorer and widgets
 - Font pickers on Windows and Linux list fonts by their names in Tern's language first, and find them by English name too
+- In many themes, running dots, timers and progress are blue or cyan instead of orange, so they no longer look like warnings
 
 #### Tabs
 
-- Working tabs have a color of their own, easy to tell from failed ones, and an agent that finished out of sight keeps a green check until you view it
+- Working tabs have a color of their own, easy to tell from failed or waiting ones, and an agent that finished out of sight keeps a green check until you view it
 
 #### macOS
 
