@@ -64,7 +64,7 @@ versions (`src/changelog.rs`).
 #### Tabs
 
 - Working tabs have a color of their own, easy to tell from failed or waiting ones, and an agent that finished out of sight keeps a green check until you view it
-- The Agents widget and omp's list of running agents show working in the same color as tabs
+- The Agents widget and omp's agent tray show working in the same color as tabs
 
 #### macOS
 
