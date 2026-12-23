@@ -132,6 +132,7 @@ versions (`src/changelog.rs`).
 #### Tabs
 
 - A tab didn't show that its agent rang the bell when you had already seen that agent finish
+- A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
 - Changing a tab's vCPU or RAM limit started its omp or agent chat over instead of going on with the open session
 - Moving a tab into the empty session you were in left the window blank until you clicked the tab
 - With side tabs and remote hosts attached, Next tab across sessions and Previous tab across sessions could jump out of the sidebar's order
