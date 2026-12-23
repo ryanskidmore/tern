@@ -1507,11 +1507,12 @@ fn live(orange: Rgb8, blue: Rgb8, cyan: Rgb8, taken: [Rgb8; 4], bg: Rgb8) -> Rgb
 
 /// Halfway from `accent` to `live` round the hue circle, on the arc that
 /// stays clear of green: an agent's glow (`themes.css`) runs through it, and
-/// green would read as done.
+/// green would read as done. A gray end has no hue, so it takes the other's.
 fn glow_mid(accent: Rgb8, live: Rgb8) -> Rgb8 {
 	/// Between [`HUES`]' yellow and green; exactly one arc crosses it.
 	const LIME: f64 = 118.0;
 	let (Oklch([l1, c1, h1]), Oklch([l2, c2, h2])) = (accent.to_oklch(), live.to_oklch());
+	let (h1, h2) = (if c1 < 0.01 { h2 } else { h1 }, if c2 < 0.01 { h1 } else { h2 });
 	let up = (h2 - h1).rem_euclid(360.0);
 	let arc = if (LIME - h1).rem_euclid(360.0) < up {
 		up - 360.0
@@ -2618,6 +2619,11 @@ mod tests {
 		assert!((290.0..340.0).contains(&mid(0x00_b4_c8, 0xfb_91_57)));
 		assert!((270.0..330.0).contains(&mid(0xe9_53_78, 0x26_bb_d9)));
 		assert!((260.0..310.0).contains(&mid(0xcb_a6_f7, 0x89_b4_fa)));
+		// A gray accent keeps to the running color's hue, and the other way
+		// round.
+		for (accent, live) in [(0xc8_c8_c8, 0xfb_91_57), (0xfb_91_57, 0xc8_c8_c8)] {
+			assert!((35.0..65.0).contains(&mid(accent, live)));
+		}
 	}
 
 	#[test]
