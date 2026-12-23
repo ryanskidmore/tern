@@ -232,10 +232,9 @@ impl Screen {
 	pub(super) fn change_status(&mut self, change: impl FnOnce(&mut Records) -> status::Change) {
 		let change = change(&mut self.host.status);
 		if change.changed {
-			self.events.push(Event::Status(status::Update {
-				record:  self.host.status.current().cloned(),
-				entered: change.entered,
-			}));
+			self
+				.events
+				.push(Event::Status(self.host.status.update(change.entered)));
 		}
 	}
 
@@ -1450,7 +1449,7 @@ mod tests {
 				.take_events()
 				.into_iter()
 				.filter_map(|e| match e {
-					Event::Status(Update { record: Some(record), entered }) => {
+					Event::Status(Update { record: Some(record), entered, .. }) => {
 						Some((record.id, record.state, record.msg, entered))
 					},
 					_ => None,
@@ -1505,6 +1504,25 @@ mod tests {
 		osc(&mut screen, "\x1b]7501;state=working\x07");
 		assert_eq!(statuses(&mut screen), [Some(State::Working)]);
 		assert!(screen.status().get("job").is_none());
+	}
+
+	#[test]
+	fn a_status_event_tells_progress_standing_in_from_a_report() {
+		let mut screen = Screen::new(10, 2);
+		let mut mapped = |output: &str| {
+			osc(&mut screen, output);
+			screen
+				.take_events()
+				.into_iter()
+				.filter_map(|e| match e {
+					Event::Status(update) => Some(update.mapped),
+					_ => None,
+				})
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(mapped("\x1b]9;4;2\x07"), [true]);
+		assert_eq!(mapped("\x1b]7501;state=error\x07"), [false], "the same state, now said");
+		assert!(mapped("\x1b]7501;state=error\x07").is_empty());
 	}
 
 	#[test]

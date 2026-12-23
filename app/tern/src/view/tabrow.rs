@@ -84,10 +84,6 @@ impl Line {
 			let mut entries = s.inbox.entries().iter();
 			entries.find(|e| e.pane == card.pane && e.kind() == kind)
 		};
-		// A command's end replaces the alert of the program it ran and a prompt
-		// ends its reporting, but its last record and inbox entry stay. OSC 9;4
-		// leaves no record behind.
-		let outlived = |state, kind| in_state(state).is_some() && unseen(kind).is_some();
 		let (text, blocker) = match mark {
 			Mark::Waiting => {
 				if let Some(blocked) = in_state(State::Blocked) {
@@ -98,15 +94,16 @@ impl Line {
 					(notice.filter(|text| !text.is_empty()).map(Cow::Owned), None)
 				}
 			},
+			// The command's end puts its own alert over the program's, whose
+			// inbox entry stays.
 			Mark::Failed
-				if alert == Some(Alert::Failed)
-					|| in_state(State::Error).is_some_and(Records::reported)
-					|| outlived(State::Error, Kind::Failed) =>
+				if pane.signals.said_failed && s.failed_unseen(card.pane)
+					|| in_state(State::Error).is_some_and(Records::reported) =>
 			{
 				(reported(State::Error), None)
 			},
 			Mark::Working if !card.still => (reported(State::Working), None),
-			Mark::Done if alert == Some(Alert::Finished) || outlived(State::Done, Kind::Finished) => {
+			Mark::Done if alert == Some(Alert::Finished) || unseen(Kind::Finished).is_some() => {
 				(reported(State::Done), None)
 			},
 			Mark::Failed | Mark::Working | Mark::Done | Mark::Bell => return None,
@@ -540,68 +537,182 @@ mod tests {
 		assert_eq!(line(&s), None, "seen");
 	}
 
-	/// A failure holds past the prompt that follows it until it is seen.
-	#[test]
-	fn an_unseen_failure_keeps_its_line_after_the_program_left() {
-		let failed = report("state=error", "Rate limited") + "\x1b]133;A\x07$ ";
-		let (mut s, id) = session(&failed);
-		assert_eq!(line(&s), None, "seen");
-		s.record(id, Alert::Failed, String::from("Rate limited"));
-		assert_eq!(line(&s), Some(own("Rate limited")));
+	/// A shell in the one pane of a session with the setting on, out of sight
+	/// and polled as its output arrives.
+	struct Shell {
+		s:    Session,
+		pane: u64,
+		feed: stencil_term::Inbox,
 	}
 
-	/// The line of a pane out of sight, with its card marked `mark`, after a
-	/// shell command long enough to alert printed `output`, exited with
-	/// `status` and gave way to a prompt; then once that was seen and a plain
-	/// command ended the same way.
-	fn after_a_command(output: &str, status: i32, mark: Mark) -> [Option<(String, bool)>; 2] {
-		let (mut s, id) = session("");
-		s.set_window_focused(false);
-		let feed = stencil_term::Inbox::new();
-		s.pane_mut(id).expect("the pane").term =
-			Some(stencil_term::Terminal::remote(stencil_term::Screen::new(80, 24), Played, &feed));
-		let run = |s: &mut Session, output: &str| {
-			feed.push(b"\x1b]133;A\x07$ \x1b]133;C;cmdline=run\x07");
-			s.poll();
-			let running = s.pane_mut(id).expect("the pane").commands.running.as_mut();
-			running.expect("a command").started -= std::time::Duration::from_secs(60);
-			feed.push(output.as_bytes());
-			s.poll();
-			feed.push(format!("\x1b]133;D;{status}\x07").as_bytes());
-			s.poll();
-			feed.push(b"\x1b]133;A\x07$ ");
-			s.poll();
-			assert_eq!(s.pane(id).and_then(|p| p.signals.alert), Some(Alert::Done(status)));
-			let mut deck = Deck::of(s, &s.tabs[0]);
-			deck.cards[0].mark = Some(mark);
-			Line::of(s, &deck).map(|l| (l.text, l.own))
+	impl Shell {
+		fn new() -> Self {
+			let (mut s, pane) = session("");
+			s.set_window_focused(false);
+			let feed = stencil_term::Inbox::new();
+			s.pane_mut(pane).expect("the pane").term =
+				Some(stencil_term::Terminal::remote(stencil_term::Screen::new(80, 24), Played, &feed));
+			Self { s, pane, feed }
+		}
+
+		/// Its program wrote `output`.
+		fn play(&mut self, output: &str) {
+			self.feed.push(output.as_bytes());
+			self.s.poll();
+		}
+
+		/// A command printed `output` and exited with `status`, all in one
+		/// read (`at_once`) or each step in its own.
+		fn run(&mut self, output: &str, status: i32, at_once: bool) {
+			let steps = [
+				"\x1b]133;A\x07$ \x1b]133;C;cmdline=run\x07",
+				output,
+				&format!("\x1b]133;D;{status}\x07"),
+				"\x1b]133;A\x07$ ",
+			];
+			if at_once {
+				self.play(&steps.concat());
+			} else {
+				for step in steps {
+					self.play(step);
+				}
+			}
+		}
+
+		/// [`Self::run`] for a command long enough to alert as it ends.
+		fn run_long(&mut self, output: &str, status: i32) {
+			self.play("\x1b]133;A\x07$ \x1b]133;C;cmdline=run\x07");
+			let pane = self.s.pane_mut(self.pane).expect("the pane");
+			pane.commands.running.as_mut().expect("a command").started -=
+				std::time::Duration::from_secs(60);
+			self.play(output);
+			self.play(&format!("\x1b]133;D;{status}\x07"));
+			self.play("\x1b]133;A\x07$ ");
+			assert_eq!(self.alert(), Some(Alert::Done(status)));
+		}
+
+		fn alert(&self) -> Option<Alert> {
+			self.s.pane(self.pane).and_then(|p| p.signals.alert)
+		}
+
+		/// The pane's mark on its tab.
+		fn mark(&self) -> Option<Mark> {
+			Deck::of(&self.s, &self.s.tabs[0]).mark()
+		}
+
+		fn line(&self) -> Option<(String, bool)> {
+			line(&self.s)
+		}
+	}
+
+	/// An agent's failure outlives its command until it is seen, long enough
+	/// a command to alert itself or not. A plain command's says nothing.
+	#[test]
+	fn an_agents_unseen_failure_outlives_its_command() {
+		for (msg, said) in [("Rate limited", own("Rate limited")), ("", words("Failed"))] {
+			let output = report("state=error", msg);
+			let mut shell = Shell::new();
+			shell.run_long(&output, 1);
+			assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), Some(said.clone())));
+			shell.s.clear_alert(shell.pane);
+			assert_eq!((shell.mark(), shell.line()), (None, None), "seen");
+			shell.run_long("", 1);
+			assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), None), "a plain one");
+			for at_once in [false, true] {
+				let mut shell = Shell::new();
+				shell.run(&output, 1, at_once);
+				assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), Some(said.clone())));
+			}
+		}
+		let mut shell = Shell::new();
+		shell.run_long("\x1b]9;4;1;50\x07\x1b]9;4;2;50\x07", 1);
+		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), None));
+	}
+
+	/// Progress (OSC 9;4) failing or pausing marks and alerts as before, but
+	/// is no agent's word.
+	#[test]
+	fn progress_alone_leaves_no_line() {
+		for (output, alert) in [
+			("\x1b]9;4;2;50\x07", Some(Alert::Failed)),
+			("\x1b]9;4;2;50\x07\x1b]9;4;0\x07", Some(Alert::Failed)),
+			("\x1b]9;4;4;50\x07", None),
+			("\x1b]9;4;4;50\x07\x1b]9;4;0\x07", None),
+			("\x1b]9;4;1;50\x07\x1b]9;4;0\x07", None),
+		] {
+			for at_once in [false, true] {
+				let mut shell = Shell::new();
+				shell.run(output, 1, at_once);
+				assert_eq!((shell.alert(), shell.line()), (alert, None), "{output:?} {at_once}");
+			}
+		}
+		let mut shell = Shell::new();
+		shell.play("\x1b]133;A\x07$ \x1b]133;C;cmdline=run\x07\x1b]9;4;2\x07");
+		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), None), "still running");
+		// The program says so itself after all.
+		shell.play(&report("state=error", ""));
+		shell.play("\x1b]133;D;1\x07\x1b]133;A\x07$ ");
+		assert_eq!(shell.line(), Some(words("Failed")));
+	}
+
+	/// An unseen failure the agent moved on from still reads as one, its text
+	/// gone with its record; progress failing after it changes nothing.
+	#[test]
+	fn an_unseen_failure_outlives_its_record() {
+		let mut shell = Shell::new();
+		shell.play(&report("state=error", "Rate limited"));
+		shell.play(&report("state=working", "Trying again"));
+		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), Some(words("Failed"))));
+		shell.play("\x1b]133;A\x07$ ");
+		shell.run("\x1b]9;4;2\x07", 1, false);
+		assert_eq!(shell.line(), Some(words("Failed")));
+		shell.s.clear_alert(shell.pane);
+		shell.run("\x1b]9;4;2\x07", 1, false);
+		assert_eq!((shell.alert(), shell.line()), (Some(Alert::Failed), None));
+	}
+
+	/// A failed job of an earlier command, already seen, does not come back
+	/// when the next command reports.
+	#[test]
+	fn a_seen_failure_stays_gone_when_the_next_command_reports() {
+		let job = report("state=working", "Old") + &report("state=error:id=jobs/1", "Old failure");
+		let next = "\x1b]133;D;1\x07\x1b]133;A\x07$ \x1b]133;C;cmdline=omp\x07".to_owned()
+			+ &report("state=working", "New work");
+		let mut shell = Shell::new();
+		shell.s.set_window_focused(true);
+		shell.play("\x1b]133;A\x07$ \x1b]133;C;cmdline=omp\x07");
+		shell.play(&job);
+		assert_eq!((shell.alert(), shell.line()), (None, Some(own("Old failure"))));
+		shell.play(&next);
+		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Working), Some(own("New work"))));
+	}
+
+	/// What a line says of a finish, given its mark: cards on this base mark
+	/// none, so [`Line`] alone is under test here.
+	#[test]
+	fn a_line_given_a_finished_mark_outlives_the_agents_command() {
+		let finished = |output: &str| {
+			let mut shell = Shell::new();
+			shell.run_long(output, 0);
+			let line = |shell: &Shell| {
+				let mut deck = Deck::of(&shell.s, &shell.s.tabs[0]);
+				deck.cards[0].mark = Some(Mark::Done);
+				Line::of(&shell.s, &deck).map(|l| (l.text, l.own))
+			};
+			let first = line(&shell);
+			shell.s.clear_alert(shell.pane);
+			shell.run_long("", 0);
+			[first, line(&shell)]
 		};
-		let first = run(&mut s, output);
-		s.clear_alert(id);
-		[first, run(&mut s, "")]
-	}
-
-	/// What an agent run from a shell ended with outlives its command, until
-	/// it is seen; a plain command's end says nothing, whatever progress it
-	/// showed.
-	#[test]
-	fn an_agents_unseen_end_outlives_its_command() {
-		let failed = |output: &str| after_a_command(output, 1, Mark::Failed);
-		assert_eq!(failed(&report("state=error", "Rate limited")), [Some(own("Rate limited")), None]);
-		assert_eq!(failed(&report("state=error", "")), [Some(words("Failed")), None]);
-		assert_eq!(failed("error: no such file"), [None, None]);
-		assert_eq!(failed("\x1b]9;4;1;50\x07\x1b]9;4;2;50\x07"), [None, None]);
-
-		let finished = |output: &str| after_a_command(output, 0, Mark::Done);
 		assert_eq!(finished(&report("state=done", "4 files")), [Some(own("4 files")), None]);
 		assert_eq!(finished(&report("state=done", "")), [Some(words("Finished")), None]);
 		assert_eq!(finished("done"), [None, None]);
 		assert_eq!(finished("\x1b]9;4;1;50\x07\x1b]9;4;0\x07"), [None, None]);
 	}
 
-	/// An unseen finish, marked as a card that keeps finishes marks it.
+	/// As above: an agent's unseen finish against a command's.
 	#[test]
-	fn an_agents_unseen_finish_is_the_line_and_a_commands_is_not() {
+	fn a_line_given_a_finished_mark_tells_an_agents_from_a_commands() {
 		let finished = |msg: &str, alert| {
 			let (mut s, id) = session(&report("state=done", msg));
 			s.record(id, alert, String::from("detail"));
@@ -630,6 +741,7 @@ mod tests {
 			s.record(id, alert, String::from("detail"));
 			assert_eq!(Deck::of(&s, &s.tabs[0]).mark(), Some(mark));
 			assert_eq!(line(&s), None, "{alert:?}");
+			s.clear_alert(id);
 		}
 	}
 

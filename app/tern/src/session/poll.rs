@@ -16,6 +16,20 @@ pub enum Polled {
 }
 
 impl Session {
+	/// Whether pane `pane`'s program failed unseen, by its mark or, with a
+	/// newer one over it, its inbox entry (a pane from another window brings
+	/// its mark without entries).
+	pub(crate) fn failed_unseen(&self, pane: u64) -> bool {
+		self
+			.pane(pane)
+			.is_some_and(|p| p.signals.alert == Some(Alert::Failed))
+			|| self
+				.inbox
+				.entries()
+				.iter()
+				.any(|e| e.pane == pane && e.alert == Alert::Failed)
+	}
+
 	/// A worker can be inside one large frame or a disk-backed blob read.
 	/// Don't wait for it in the loop over every pane. Starting a parser
 	/// releases the initial lease, so take it again before touching the
@@ -70,6 +84,12 @@ impl Session {
 		enum AlertChange {
 			New(u64, Alert, Option<String>),
 			StatusWait(u64, Option<String>),
+			/// `reported`: by the program itself, not its progress alone.
+			Failed {
+				pane:     u64,
+				detail:   Option<String>,
+				reported: bool,
+			},
 			RefreshStatus(u64, Alert, String),
 			ResolveStatusWait(u64),
 		}
@@ -279,7 +299,7 @@ impl Session {
 						pane.commands.reports = true;
 					},
 					ShellEvent::Resume(_) => {},
-					ShellEvent::Status(Update { record, entered }) => {
+					ShellEvent::Status(Update { record, entered, mapped }) => {
 						pane.commands.reports |= record.is_some();
 						let (state, msg) = record.map_or_default(|r| {
 							let state = r.state;
@@ -287,6 +307,8 @@ impl Session {
 							(Some(state), (!text.is_empty()).then_some(text))
 						});
 						if !entered {
+							// The program now says itself what its progress did.
+							pane.signals.said_failed |= state == Some(State::Error) && !mapped;
 							if let Some(alert) = AttentionState::of(state).alert().filter(|_| !seen) {
 								alerts.push(AlertChange::RefreshStatus(
 									pane.id,
@@ -339,6 +361,11 @@ impl Session {
 						}
 						match AttentionState::of(state).alert().filter(|_| !seen) {
 							Some(Alert::Waiting) => alerts.push(AlertChange::StatusWait(pane.id, msg)),
+							Some(Alert::Failed) => alerts.push(AlertChange::Failed {
+								pane:     pane.id,
+								detail:   msg,
+								reported: !mapped,
+							}),
 							Some(alert) => alerts.push(AlertChange::New(pane.id, alert, msg)),
 							None => {},
 						}
@@ -533,6 +560,17 @@ impl Session {
 					self.record(id, alert, detail);
 				},
 				AlertChange::StatusWait(id, detail) => self.record_status_wait(id, detail),
+				AlertChange::Failed { pane: id, detail, reported } => {
+					let unseen = self.failed_unseen(id);
+					let Some(pane) = self.pane_mut(id) else {
+						continue;
+					};
+					// Progress failing does not unsay a report still unseen.
+					let signals = &mut pane.signals;
+					signals.said_failed = reported || (unseen && signals.said_failed);
+					let detail = detail.unwrap_or_else(|| pane.label());
+					self.record(id, Alert::Failed, detail);
+				},
 				AlertChange::RefreshStatus(id, alert, detail) => {
 					self.inbox.refresh_status(id, alert, detail);
 				},

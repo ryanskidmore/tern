@@ -1047,6 +1047,9 @@ pub struct PaneSignals {
 	pub since:        Option<jiff::Timestamp>,
 	/// Progress the program reported (OSC 9;4): state and percent.
 	pub progress:     Option<(ProgressState, u8)>,
+	/// Its program said so itself (OSC 7501) when it last failed out of
+	/// sight, not its progress alone (OSC 9;4): what lets its tab say it.
+	pub said_failed:  bool,
 	/// What its tab's line could read of its program's status records at the
 	/// last poll ([`crate::attention::line_hash`]), while
 	/// [`Settings::tab_activity`] shows it.
@@ -1170,6 +1173,7 @@ impl Pane {
 				failure_seen: false,
 				since:        None,
 				progress:     None,
+				said_failed:  false,
 				line:         0,
 			},
 			ended: None,

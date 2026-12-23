@@ -228,6 +228,9 @@ pub struct Update {
 	/// Its id or state changed, rather than only its metadata. Count
 	/// completions and raise attention only when this is true.
 	pub entered: bool,
+	/// The record is `OSC 9;4` progress standing in: the program reported no
+	/// status itself.
+	pub mapped:  bool,
 }
 
 /// Whether the displayed record changed, and whether it entered another id
@@ -265,6 +268,18 @@ pub struct Records {
 }
 
 impl Records {
+	/// The current record as an [`Update`] that `entered` its state or only
+	/// changed.
+	#[must_use]
+	pub fn update(&self, entered: bool) -> Update {
+		Update { record: self.current().cloned(), entered, mapped: self.stands_in() }
+	}
+
+	/// Whether the current record is `OSC 9;4` progress standing in.
+	fn stands_in(&self) -> bool {
+		self.mapped && self.current().is_some_and(|r| r.id.is_empty())
+	}
+
 	/// The record that says most: the most urgent state (blocked, then
 	/// error, working, done, idle), the most recently updated among equals.
 	#[must_use]
@@ -322,8 +337,11 @@ impl Records {
 		};
 		self.reported = true;
 		let change = self.supersede(|records| {
-			let change = records.apply(report);
+			let stood_in = records.stands_in();
+			let mut change = records.apply(report);
 			records.mapped = false;
+			// The same contents, now the program's own word.
+			change.changed |= stood_in;
 			change
 		});
 		change
