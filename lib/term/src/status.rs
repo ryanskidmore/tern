@@ -16,7 +16,14 @@
 //! **Lifetime.** A new shell prompt (`OSC 133;A`) and the program's exit
 //! ([`crate::Screen::program_exited`]) drop every record but `done` and
 //! `error` ones, which wait for the embedder to decide the user has seen
-//! them. A full reset drops them all.
+//! them. Those go once the shell started another command and a program
+//! reports, with either protocol: they are not its outcomes. Only a command
+//! mark with a command line (`OSC 133;C;cmdline…`, as Tern's shell
+//! integration writes it) counts as a start: programs mark their own
+//! messages with bare `133` marks (omp a whole `A`, `B`, `C`, `D` per
+//! message), and keep their children's outcomes across them. A background
+//! job reporting while a later command runs loses its earlier outcomes, as
+//! nothing tells the two apart. A full reset drops every record.
 //!
 //! **`OSC 9;4` standing in.** Until a program reports with OSC 7501, its
 //! `ConEmu` progress report maps onto the root record (the spec allows it):
@@ -246,12 +253,15 @@ impl Change {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Records {
 	/// Least recently updated first.
-	list:     Vec<Record>,
+	list:       Vec<Record>,
 	/// An OSC 7501 report arrived since the last shell prompt or full reset:
 	/// `OSC 9;4` no longer maps onto the root record.
-	reported: bool,
+	reported:   bool,
 	/// The root record is `OSC 9;4` progress standing in.
-	mapped:   bool,
+	mapped:     bool,
+	/// The shell started a command since the last report: the outcomes held
+	/// are an earlier command's.
+	superseded: bool,
 }
 
 impl Records {
@@ -311,9 +321,35 @@ impl Records {
 			return Change::default();
 		};
 		self.reported = true;
-		let change = self.apply(report);
-		self.mapped = false;
+		let change = self.supersede(|records| {
+			let change = records.apply(report);
+			records.mapped = false;
+			change
+		});
 		change
+	}
+
+	/// Applies a program's first word (`apply`) since the shell started a
+	/// command: the outcomes an earlier command left go, and what then stands
+	/// is entered anew, even in the state one of them had.
+	fn supersede(&mut self, apply: impl FnOnce(&mut Self) -> Change) -> Change {
+		if !std::mem::take(&mut self.superseded) {
+			return apply(self);
+		}
+		let left = self.current().is_some_and(|r| r.state.lasts());
+		self.list.retain(|r| !r.state.lasts());
+		self.mapped &= self.get("").is_some();
+		let change = apply(self);
+		if left {
+			Change { changed: true, entered: true }
+		} else {
+			change
+		}
+	}
+
+	/// The shell started a command: the next report is another program's.
+	pub(crate) const fn command(&mut self) {
+		self.superseded = !self.list.is_empty();
 	}
 
 	/// `OSC 9;4` reported progress: the root record stands in for it until
@@ -335,7 +371,7 @@ impl Records {
 			ProgressState::Paused => (State::Blocked, None),
 			ProgressState::Error => (State::Error, None),
 		};
-		let change = self.apply(Report::Set(Record {
+		let record = Record {
 			id: String::new(),
 			state,
 			blocker: None,
@@ -345,7 +381,8 @@ impl Records {
 			msg: None,
 			model: None,
 			tokens: None,
-		}));
+		};
+		let change = self.supersede(|records| records.apply(Report::Set(record)));
 		self.mapped = true;
 		change
 	}
@@ -371,15 +408,16 @@ impl Records {
 	}
 
 	/// The records as reports [`Records::restore`] reads back, least
-	/// recently updated first, and whether the program reported and the
-	/// root record stands in for progress.
-	pub(crate) fn save(&self) -> (Vec<String>, bool, bool) {
-		(self.list.iter().map(Record::report).collect(), self.reported, self.mapped)
+	/// recently updated first, and whether the program reported, the root
+	/// record stands in for progress and the shell started a command since.
+	pub(crate) fn save(&self) -> (Vec<String>, [bool; 3]) {
+		let reports = self.list.iter().map(Record::report).collect();
+		(reports, [self.reported, self.mapped, self.superseded])
 	}
 
 	/// Records from [`Records::save`]'s reports; a report that no longer
 	/// parses is skipped.
-	pub(crate) fn restore(reports: &[String], reported: bool, mapped: bool) -> Self {
+	pub(crate) fn restore(reports: &[String], [reported, mapped, superseded]: [bool; 3]) -> Self {
 		let mut records = Self::default();
 		for report in reports {
 			if let Some(report) = parse(report.as_bytes()) {
@@ -388,6 +426,7 @@ impl Records {
 		}
 		records.reported = reported;
 		records.mapped = mapped && records.get("").is_some();
+		records.superseded = superseded;
 		records
 	}
 
@@ -822,6 +861,47 @@ mod tests {
 	}
 
 	#[test]
+	fn a_new_commands_report_drops_the_outcomes_left_before_it() {
+		let old = || {
+			let mut records = after(&["state=done", "state=error:id=a", "state=working:id=b"]);
+			records.prompt();
+			records
+		};
+		for (report, left) in [
+			("state=working", vec![("", State::Working)]),
+			("state=error:id=a", vec![("a", State::Error)]),
+			("state=clear", Vec::new()),
+		] {
+			let mut records = old();
+			records.command();
+			let change = records.report(report.as_bytes());
+			assert_eq!(states(&records), left, "{report}");
+			assert!(change.changed && change.entered, "{report}");
+		}
+		// The rest of the command's reports keep its own outcomes, across
+		// the prompt marks it prints around its messages too.
+		let mut records = old();
+		records.command();
+		records.report(b"state=working");
+		records.report(b"state=error:id=c");
+		records.prompt();
+		records.report(b"state=working");
+		assert_eq!(states(&records), [("c", State::Error), ("", State::Working)]);
+
+		// Progress is a program's word as well; an ignored report is not.
+		let mut records = old();
+		records.command();
+		records.report(b"state=nonsense");
+		assert_eq!(states(&records), [("", State::Done), ("a", State::Error)]);
+		records.progress(ProgressState::Set, 5);
+		assert_eq!(states(&records), [("", State::Working)]);
+		// No command started: the same program speaks on.
+		let mut records = old();
+		records.report(b"state=working:id=b");
+		assert_eq!(states(&records), [("", State::Done), ("a", State::Error), ("b", State::Working)]);
+	}
+
+	#[test]
 	fn progress_stands_in_for_the_root_record_until_the_program_reports() {
 		let mut records = Records::default();
 		records.progress(ProgressState::Set, 30);
@@ -891,11 +971,14 @@ mod tests {
 			&format!("state=working:id=us/east:progress=40:title={}", b64("US East")),
 			"state=done:id=eu",
 		]);
-		let (reports, reported, mapped) = records.save();
-		assert_eq!(Records::restore(&reports, reported, mapped), records);
+		let (reports, flags) = records.save();
+		assert_eq!(Records::restore(&reports, flags), records);
+		records.command();
+		let (reports, flags) = records.save();
+		assert_eq!(Records::restore(&reports, flags), records);
 		records.reset();
 		records.progress(ProgressState::Set, 5);
-		let (reports, reported, mapped) = records.save();
-		assert_eq!(Records::restore(&reports, reported, mapped), records);
+		let (reports, flags) = records.save();
+		assert_eq!(Records::restore(&reports, flags), records);
 	}
 }

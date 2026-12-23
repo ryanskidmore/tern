@@ -132,6 +132,7 @@ versions (`src/changelog.rs`).
 - Changing a tab's vCPU or RAM limit started its omp or agent chat over instead of going on with the open session
 - Moving a tab into the empty session you were in left the window blank until you clicked the tab
 - With side tabs and remote hosts attached, Next tab across sessions and Previous tab across sessions could jump out of the sidebar's order
+- An agent's failure you had already seen could come back on its tab when the next command in that terminal reported its status
 
 #### Remote
 
