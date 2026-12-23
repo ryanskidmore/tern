@@ -114,17 +114,30 @@ pub fn read_first<'a, T>(
 	state: State,
 	read: impl Fn(&'a Record) -> Option<T>,
 ) -> Option<T> {
-	records
-		.get("")
-		.filter(|root| root.state == state)
-		.and_then(&read)
-		.or_else(|| {
-			records
-				.iter()
-				.filter(|r| r.state == state)
-				.filter_map(read)
-				.last()
-		})
+	let mut first = First::NONE;
+	for record in records.iter().filter(|r| r.state == state) {
+		first.offer(record, read(record));
+	}
+	first.value
+}
+
+/// What [`read_first`] holds of the records seen so far, least recently
+/// updated first.
+struct First<T> {
+	value: Option<T>,
+	/// It is the root record's, which no child's replaces.
+	root:  bool,
+}
+
+impl<T> First<T> {
+	const NONE: Self = Self { value: None, root: false };
+
+	/// Takes what `record` has, when it has any and comes first.
+	fn offer(&mut self, record: &Record, value: Option<T>) {
+		if value.is_some() && !self.root {
+			*self = Self { value, root: record.id.is_empty() };
+		}
+	}
 }
 
 /// A hash of all a tab's line and mark can read of `records` ([`read_first`],
@@ -134,13 +147,17 @@ pub fn line_hash(records: &Records) -> u64 {
 	if records.is_empty() {
 		return 0;
 	}
-	let read = [State::Blocked, State::Error, State::Working, State::Done].map(|state| {
-		(
-			records.iter().any(|r| r.state == state),
-			read_first(records, state, record_text),
-			read_first(records, state, |r| r.blocker),
-		)
-	});
+	let mut states = [State::Blocked, State::Error, State::Working, State::Done]
+		.map(|state| (state, false, First::NONE, First::NONE));
+	for record in records.iter() {
+		let held = states.iter_mut().find(|(state, ..)| *state == record.state);
+		if let Some((_, any, text, blocker)) = held {
+			*any = true;
+			text.offer(record, record_text(record));
+			blocker.offer(record, record.blocker);
+		}
+	}
+	let read = states.map(|(_, any, text, blocker)| (any, text.value, blocker.value));
 	stencil_hash::hash((records.reported(), read))
 }
 

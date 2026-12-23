@@ -1031,29 +1031,30 @@ pub struct AgentTurn {
 /// progress.
 pub struct PaneSignals {
 	/// The newest unseen [`Alert`] (the inbox keeps the rest).
-	pub alert:        Option<Alert>,
+	pub alert:          Option<Alert>,
 	/// Bells rung so far (the view flashes when it grows).
-	pub bells:        u32,
+	pub bells:          u32,
 	/// Pieces of work its program said it finished so far (OSC 7501
 	/// `done`; the view closes the edge ring when it grows).
-	pub turns:        u32,
+	pub turns:          u32,
 	/// The composer should not highlight a failure from the current status
 	/// after it has been seen. A new status resets this.
-	pub failure_seen: bool,
+	pub failure_seen:   bool,
 	/// When its program's status ([`Pane::state`]) last changed
 	/// ([`stencil_time::clock::now`]: pinned in headless runs); `None` before
 	/// it said any or once it cleared it. The Agents widget's card tells how
 	/// long each agent has been working or waiting.
-	pub since:        Option<jiff::Timestamp>,
+	pub since:          Option<jiff::Timestamp>,
 	/// Progress the program reported (OSC 9;4): state and percent.
-	pub progress:     Option<(ProgressState, u8)>,
+	pub progress:       Option<(ProgressState, u8)>,
 	/// Its program said so itself (OSC 7501) when it last failed out of
 	/// sight, not its progress alone (OSC 9;4): what lets its tab say it.
-	pub said_failed:  bool,
-	/// What its tab's line could read of its program's status records at the
-	/// last poll ([`crate::attention::line_hash`]), while
-	/// [`Settings::tab_activity`] shows it.
-	pub(super) line:  u64,
+	pub said_failed:    bool,
+	/// The status records the poll last read for the tab's line
+	/// ([`Records::revision`]), while [`Settings::tab_activity`] shows it.
+	pub(super) records: u64,
+	/// What the line could read of them ([`crate::attention::line_hash`]).
+	pub(super) line:    u64,
 }
 
 /// What views other than a pane's surface views read of its program's
@@ -1174,6 +1175,7 @@ impl Pane {
 				since:        None,
 				progress:     None,
 				said_failed:  false,
+				records:      0,
 				line:         0,
 			},
 			ended: None,

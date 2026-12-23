@@ -450,8 +450,10 @@ impl Session {
 			}
 			// `Event::Status` follows the current record alone; a tab's line
 			// can be another one's (`attention::read_first`).
-			if self.settings.tab_activity {
-				let line = attention::line_hash(term.screen().status());
+			let records = term.screen().status();
+			if self.settings.tab_activity && pane.signals.records != records.revision() {
+				pane.signals.records = records.revision();
+				let line = attention::line_hash(records);
 				changed |= std::mem::replace(&mut pane.signals.line, line) != line;
 			}
 			if streamed {

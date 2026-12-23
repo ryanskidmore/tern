@@ -38,7 +38,10 @@
 //! shows when it shows one. [`crate::Event::Status`] reports changes to its
 //! contents, distinguishing a new id or state from a metadata update.
 
-use std::iter::once;
+use std::{
+	iter::once,
+	sync::atomic::{AtomicU64, Ordering},
+};
 
 use stencil_encoding::base64::{Engine as _, STANDARD, decode_forgiving};
 
@@ -252,8 +255,9 @@ impl Change {
 	}
 }
 
-/// A terminal's records (see the module docs).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A terminal's records (see the module docs). Equal when they hold the same
+/// ones in the same standing, whatever their [revisions](Self::revision).
+#[derive(Clone, Debug, Default)]
 pub struct Records {
 	/// Least recently updated first.
 	list:       Vec<Record>,
@@ -265,9 +269,35 @@ pub struct Records {
 	/// The shell started a command since the last report: the outcomes held
 	/// are an earlier command's.
 	superseded: bool,
+	/// See [`Self::revision`].
+	revision:   u64,
 }
 
+impl PartialEq for Records {
+	fn eq(&self, other: &Self) -> bool {
+		let Self { list, reported, mapped, superseded, revision: _ } = self;
+		(list, reported, mapped, superseded)
+			== (&other.list, &other.reported, &other.mapped, &other.superseded)
+	}
+}
+
+impl Eq for Records {}
+
 impl Records {
+	/// Which contents these are: every change to any record, or to whether
+	/// the program [reported](Self::reported), takes a number no records of
+	/// this process had before, restored ones too. 0 until the first.
+	#[must_use]
+	pub const fn revision(&self) -> u64 {
+		self.revision
+	}
+
+	/// Takes the next [`Self::revision`].
+	fn touch(&mut self) {
+		static LAST: AtomicU64 = AtomicU64::new(0);
+		self.revision = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+	}
+
 	/// The current record as an [`Update`] that `entered` its state or only
 	/// changed.
 	#[must_use]
@@ -344,6 +374,7 @@ impl Records {
 			change.changed |= stood_in;
 			change
 		});
+		self.touch();
 		change
 	}
 
@@ -379,6 +410,7 @@ impl Records {
 		let (state, progress) = match state {
 			ProgressState::Unset => {
 				return if std::mem::take(&mut self.mapped) {
+					self.touch();
 					self.retain(|r| !r.id.is_empty())
 				} else {
 					Change::default()
@@ -402,6 +434,7 @@ impl Records {
 		};
 		let change = self.supersede(|records| records.apply(Report::Set(record)));
 		self.mapped = true;
+		self.touch();
 		change
 	}
 
@@ -415,6 +448,7 @@ impl Records {
 
 	/// The program exited: only its `done` and `error` records stay.
 	pub(crate) fn exited(&mut self) -> Change {
+		self.touch();
 		self.retain(|r| r.state.lasts())
 	}
 
@@ -422,6 +456,7 @@ impl Records {
 	pub(crate) fn reset(&mut self) -> Change {
 		let change = Change::between(self.current(), None);
 		*self = Self::default();
+		self.touch();
 		change
 	}
 
@@ -445,6 +480,7 @@ impl Records {
 		records.reported = reported;
 		records.mapped = mapped && records.get("").is_some();
 		records.superseded = superseded;
+		records.touch();
 		records
 	}
 
@@ -917,6 +953,38 @@ mod tests {
 		let mut records = old();
 		records.report(b"state=working:id=b");
 		assert_eq!(states(&records), [("", State::Done), ("a", State::Error), ("b", State::Working)]);
+	}
+
+	#[test]
+	fn every_change_takes_a_new_revision_and_a_restore_never_an_old_one() {
+		let mut records = Records::default();
+		let mut seen = vec![records.revision()];
+		let mut moved = |records: &Records, what: &str| {
+			assert!(!seen.contains(&records.revision()), "{what}");
+			seen.push(records.revision());
+		};
+		records.report(b"state=error:msg=T2s=");
+		moved(&records, "a report");
+		records.report(b"state=working:id=a:tokens=4");
+		moved(&records, "one behind the current record");
+		records.exited();
+		moved(&records, "an exit");
+		records.prompt();
+		moved(&records, "a prompt");
+		let (reports, flags) = records.save();
+		let copy = Records::restore(&reports, flags);
+		moved(&copy, "a restore");
+		assert_eq!(copy, records);
+		records.reset();
+		moved(&records, "a reset");
+		records.progress(ProgressState::Set, 5);
+		moved(&records, "progress");
+		records.progress(ProgressState::Unset, 0);
+		moved(&records, "progress cleared");
+		let still = records.revision();
+		records.progress(ProgressState::Unset, 0);
+		records.report(b"state=nonsense");
+		assert_eq!(records.revision(), still, "nothing changed");
 	}
 
 	#[test]
