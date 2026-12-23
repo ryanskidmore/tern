@@ -653,6 +653,9 @@ mod tests {
 		shell.play(&report("state=error", ""));
 		shell.play("\x1b]133;D;1\x07\x1b]133;A\x07$ ");
 		assert_eq!(shell.line(), Some(words("Failed")));
+		let mut shell = Shell::new();
+		shell.run(&("\x1b]9;4;2\x07".to_owned() + &report("state=error", "")), 1, true);
+		assert_eq!(shell.line(), Some(words("Failed")), "in one read");
 	}
 
 	/// An unseen failure the agent moved on from still reads as one, its text

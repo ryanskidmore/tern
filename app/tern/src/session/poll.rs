@@ -90,6 +90,8 @@ impl Session {
 				detail:   Option<String>,
 				reported: bool,
 			},
+			/// The program now says itself what its progress did.
+			SaidFailed(u64),
 			RefreshStatus(u64, Alert, String),
 			ResolveStatusWait(u64),
 		}
@@ -307,8 +309,9 @@ impl Session {
 							(Some(state), (!text.is_empty()).then_some(text))
 						});
 						if !entered {
-							// The program now says itself what its progress did.
-							pane.signals.said_failed |= state == Some(State::Error) && !mapped;
+							if state == Some(State::Error) && !mapped {
+								alerts.push(AlertChange::SaidFailed(pane.id));
+							}
 							if let Some(alert) = AttentionState::of(state).alert().filter(|_| !seen) {
 								alerts.push(AlertChange::RefreshStatus(
 									pane.id,
@@ -572,6 +575,11 @@ impl Session {
 					signals.said_failed = reported || (unseen && signals.said_failed);
 					let detail = detail.unwrap_or_else(|| pane.label());
 					self.record(id, Alert::Failed, detail);
+				},
+				AlertChange::SaidFailed(id) => {
+					if let Some(pane) = self.pane_mut(id) {
+						pane.signals.said_failed = true;
+					}
 				},
 				AlertChange::RefreshStatus(id, alert, detail) => {
 					self.inbox.refresh_status(id, alert, detail);
