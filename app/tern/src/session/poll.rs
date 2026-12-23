@@ -421,6 +421,12 @@ impl Session {
 					| ShellEvent::Other(_) => {},
 				}
 			}
+			// `Event::Status` follows the current record alone; a tab's line
+			// can be another one's (`attention::told`).
+			if self.settings.tab_activity && pane.signals.told != *term.screen().status() {
+				pane.signals.told.clone_from(term.screen().status());
+				changed = true;
+			}
 			if streamed {
 				if pane.surface_facts.as_ref().is_some_and(|f| f.holds(term)) {
 					screens = true;

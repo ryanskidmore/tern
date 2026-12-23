@@ -60,6 +60,10 @@ versions (`src/changelog.rs`).
 - Turkish: more of the interface is translated, including the disassembler, explorer and widgets
 - Font pickers on Windows and Linux list fonts by their names in Tern's language first, and find them by English name too
 
+#### Tabs
+
+- **Show agent activity in tabs** also shows failed agents, words the state when an agent sends no text, and covers every block of a split tab
+
 #### macOS
 
 - Tern uses about 7 MB less memory for the system font

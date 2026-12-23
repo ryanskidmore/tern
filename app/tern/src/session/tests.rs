@@ -703,6 +703,30 @@ fn program_status_refreshes_attention_and_progress_without_repeating_completion(
 	assert_eq!(entry.detail, "Next?", "one output batch keeps the latest question");
 }
 
+/// While tabs show what agents say, a record other than the current one
+/// changing is news too: the tab may have been showing it.
+#[test]
+fn a_record_behind_the_current_one_changing_is_news_while_tabs_show_it() {
+	let mut s = session();
+	let id = s.focus_id().expect("a pane");
+	let feed = stencil_term::Inbox::new();
+	s.pane_mut(id).expect("the pane").term =
+		Some(Terminal::remote(stencil_term::Screen::new(80, 24), Played, &feed));
+	let play = |s: &mut Session, output: &[u8]| {
+		feed.push(output);
+		s.poll()
+	};
+	const WORKING: &[u8] =
+		b"\x1b]7501;state=working:msg=TWFpbg==\x07\x1b]7501;state=working:id=job\x07";
+	const DONE: &[u8] = b"\x1b]7501;state=done\x07";
+	play(&mut s, WORKING);
+	assert_ne!(play(&mut s, DONE), Polled::State);
+	s.settings.tab_activity = true;
+	play(&mut s, WORKING);
+	assert_eq!(play(&mut s, DONE), Polled::State);
+	assert_ne!(play(&mut s, b"text"), Polled::State);
+}
+
 #[test]
 fn an_agent_turn_ends_for_plugins_unless_a_prompt_waits_for_it() {
 	let mut s = session();

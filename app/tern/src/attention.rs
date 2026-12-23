@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use stencil_term::{
 	Notification, Screen,
-	status::{Record, State},
+	status::{Record, Records, State},
 	surface::{Document, Kind, Node},
 };
 
@@ -105,6 +105,27 @@ pub fn record_text(record: &Record) -> Option<&str> {
 		.or(record.title.as_deref())
 		.map(str::trim)
 		.filter(|text| !text.is_empty())
+}
+
+/// What `records` in `state` say, as `read` takes it from one of them: the
+/// root record's (the program itself), else the most recently updated
+/// child's that has it.
+pub fn told<'a, T>(
+	records: &'a Records,
+	state: State,
+	read: impl Fn(&'a Record) -> Option<T>,
+) -> Option<T> {
+	records
+		.get("")
+		.filter(|root| root.state == state)
+		.and_then(&read)
+		.or_else(|| {
+			records
+				.iter()
+				.filter(|r| r.state == state)
+				.filter_map(read)
+				.last()
+		})
 }
 
 /// A status report's task label and message for inboxes and notifications;

@@ -4,16 +4,111 @@
 
 use std::{borrow::Borrow, rc::Rc};
 
+use stencil_i18n::tr;
 use stencil_kit::Kbd;
+use stencil_term::status::{Blocker, Records, State};
 use stencil_ui::{Document, Event, EventKind, Key, Modifiers, NodeId, PointerButton, Tag, ui};
 use tern_icons::Icon;
 
 use super::{
-	deck::{self, Card, Deck},
+	deck::{self, Card, Deck, Mark},
 	keymap, panedrag, tabbar, tabcard,
 	tabdrag::{self, List},
 };
-use crate::{limits::Limits, session::TabColor};
+use crate::{
+	attention::{record_text, told},
+	inbox::Kind,
+	limits::Limits,
+	session::{Alert, Session, TabColor},
+};
+
+/// A tab's second line ([`Settings::tab_activity`](crate::settings::Settings)):
+/// what a program in it says, else its state in words.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Line {
+	/// What it reads.
+	pub text: String,
+	/// `text` is the program's own.
+	pub own:  bool,
+	/// The state it tells of.
+	mark:     Mark,
+}
+
+/// What a card's line is made of: its mark, what its program says and what
+/// it is blocked on.
+type Told<'a> = (Mark, Option<&'a str>, Option<Blocker>);
+
+impl Line {
+	/// The line of the most pressing of `deck`'s cards that has one, the
+	/// focused pane's among equals.
+	pub fn of(s: &Session, deck: &Deck) -> Option<Self> {
+		if !s.settings.tab_activity {
+			return None;
+		}
+		let (mark, said, blocker) = deck
+			.cards
+			.iter()
+			.filter_map(|card| Self::told(s, card))
+			.min_by_key(|&(mark, ..)| mark)?;
+		let text = said.map_or_else(
+			|| match blocker {
+				Some(Blocker::Permission) => tr!("stage.deck.needs_approval").into_owned(),
+				Some(Blocker::Question) => tr!("stage.deck.has_a_question").into_owned(),
+				Some(Blocker::Auth) => tr!("stage.deck.needs_sign_in").into_owned(),
+				None => mark.sentence(),
+			},
+			str::to_owned,
+		);
+		Some(Self { text, own: said.is_some(), mark })
+	}
+
+	/// What `card`'s line says; `None` when its mark is a plain command's or
+	/// a bell's, or it has none.
+	fn told<'a>(s: &'a Session, card: &Card) -> Option<Told<'a>> {
+		let mark = card.mark?;
+		let pane = s.pane(card.pane)?;
+		let (records, alert) = (pane.statuses(), pane.signals.alert);
+		let in_state = |state| records.filter(|r| r.iter().any(|r| r.state == state));
+		let said = |state| told(records?, state, record_text);
+		let (said, blocker) = match mark {
+			Mark::Waiting => match in_state(State::Blocked) {
+				Some(blocked) => (said(State::Blocked), told(blocked, State::Blocked, |r| r.blocker)),
+				// A program that reports no status waits by its notification.
+				None => (
+					s.inbox
+						.entries()
+						.iter()
+						.find(|e| e.pane == card.pane && e.kind() == Kind::Waiting)
+						.map(|e| e.detail.trim())
+						.filter(|text| !text.is_empty()),
+					None,
+				),
+			},
+			Mark::Failed
+				if alert == Some(Alert::Failed)
+					|| in_state(State::Error).is_some_and(Records::reported) =>
+			{
+				(said(State::Error), None)
+			},
+			Mark::Working if !card.still => (said(State::Working), None),
+			Mark::Done if alert == Some(Alert::Finished) => (said(State::Done), None),
+			Mark::Failed | Mark::Working | Mark::Done | Mark::Bell => return None,
+		};
+		Some((mark, said, blocker))
+	}
+}
+
+/// How a row's label speaks its second line.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Speaks {
+	/// Not at all: it is where the tab works.
+	#[default]
+	Never,
+	/// After the state its icons show.
+	After,
+	/// In place of that state, which it words.
+	Instead,
+}
 
 /// Inputs small enough to compare and replace together. The keymap and
 /// locale can change shortcuts and accessible text without a session edit.
@@ -31,8 +126,7 @@ struct Props {
 	peer:   u32,
 	headed: bool,
 	locale: u64,
-	/// Its second line is its agent's activity, which its label speaks.
-	speaks: bool,
+	speaks: Speaks,
 }
 
 /// The last projection on this particular button, not its position in the
@@ -159,19 +253,18 @@ pub(super) fn mount(doc: &mut Document, parent: NodeId, tab: u64, list: List) ->
 
 pub(super) enum Content<'a> {
 	/// `headed`: its panes' headers name them ([`tabbar::TabRow::headed`]),
-	/// so the title shows only to the screen reader. `activity`: `sub` is
-	/// its agent's activity ([`tabbar::TabRow::activity`]).
+	/// so the title shows only to the screen reader. `said`: `sub` is what
+	/// its program says ([`tabbar::TabRow::said`]).
 	Bar {
-		faces:    &'a [Card],
-		sub:      &'a str,
-		activity: bool,
-		post:     bool,
-		peer:     u32,
-		headed:   bool,
+		faces:  &'a [Card],
+		sub:    &'a str,
+		said:   bool,
+		post:   bool,
+		peer:   u32,
+		headed: bool,
 	},
-	/// `activity`: what the tab's agent says it is doing, a second line
-	/// under the title (empty: none; [`Settings::tab_activity`](crate::settings::Settings)).
-	Vertical { hits: &'a [usize], activity: &'a str },
+	/// `line`: its second line, under the title.
+	Vertical { hits: &'a [usize], line: Option<&'a Line> },
 }
 
 pub(super) struct Row<'a> {
@@ -192,11 +285,17 @@ pub(super) struct Row<'a> {
 pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 	let (tab, nth) = (row.tab, row.nth);
 	let (bar, faces, sub, speaks, post, peer, headed, hits) = match row.content {
-		Content::Bar { faces, sub, activity, post, peer, headed } => {
-			(true, faces, sub, activity, post, peer, headed, &[][..])
+		Content::Bar { faces, sub, said, post, peer, headed } => {
+			let speaks = if said { Speaks::After } else { Speaks::Never };
+			(true, faces, sub, speaks, post, peer, headed, &[][..])
 		},
-		Content::Vertical { hits, activity } => {
-			(false, &[][..], activity, !activity.is_empty(), false, 0, false, hits)
+		Content::Vertical { hits, line } => {
+			let speaks = match line {
+				None => Speaks::Never,
+				Some(line) if !line.own && row.deck.mark() == Some(line.mark) => Speaks::Instead,
+				Some(_) => Speaks::After,
+			};
+			(false, &[][..], line.map_or("", |l| &l.text), speaks, false, 0, false, hits)
 		},
 	};
 	let props = Props {
@@ -242,11 +341,15 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 	} else {
 		faces
 	};
-	let mut spoken =
-		format!("{}{}{}", row.title, deck::spoken(cards), tabbar::spoken_limits(limited.as_deref()));
 	// The label replaces the row's text for a screen reader, so it carries the
-	// activity line.
-	if speaks {
+	// second line, without wording one state twice.
+	let state = if speaks == Speaks::Instead {
+		tr!("stage.deck.mark_suffix", mark = sub)
+	} else {
+		deck::spoken(cards)
+	};
+	let mut spoken = format!("{}{state}{}", row.title, tabbar::spoken_limits(limited.as_deref()));
+	if speaks == Speaks::After {
 		spoken.push_str(", ");
 		spoken.push_str(sub);
 	}
@@ -341,10 +444,146 @@ fn runs<'a>(title: &'a str, hits: &'a [usize]) -> impl Iterator<Item = (usize, &
 	})
 }
 
-#[cfg(test)]
+#[cfg(all(test, native))]
 mod tests {
+	use std::path::PathBuf;
+
+	use stencil_encoding::base64::{Engine as _, STANDARD};
+
 	use super::*;
-	use crate::program::Program;
+	use crate::{
+		program::Program,
+		session::{Running, tests::Played},
+		settings::Settings,
+	};
+
+	/// An OSC 7501 report of `keys`, with `msg` when not empty.
+	fn report(keys: &str, msg: &str) -> String {
+		format!("\x1b]7501;{keys}:msg={}\x07", STANDARD.encode(msg))
+	}
+
+	/// A session with the setting on whose one pane's program wrote `output`.
+	fn session(output: &str) -> (Session, u64) {
+		let settings = Settings { tab_activity: true, ..Settings::default() };
+		let mut s = Session::new(settings, PathBuf::from("/tmp"), true);
+		let id = s.focus_id().expect("a pane");
+		let mut screen = stencil_term::Screen::new(80, 24);
+		screen.feed(output.as_bytes());
+		let inbox = stencil_term::Inbox::new();
+		s.pane_mut(id).expect("the pane").term =
+			Some(stencil_term::Terminal::remote(screen, Played, &inbox));
+		(s, id)
+	}
+
+	/// The first tab's line and whether it is the program's own text.
+	fn line(s: &Session) -> Option<(String, bool)> {
+		Line::of(s, &Deck::of(s, &s.tabs[0])).map(|l| (l.text, l.own))
+	}
+
+	fn own(text: &str) -> (String, bool) {
+		(text.to_owned(), true)
+	}
+
+	fn words(text: &str) -> (String, bool) {
+		(text.to_owned(), false)
+	}
+
+	#[test]
+	fn a_line_is_what_the_program_says_else_its_state_in_words() {
+		for (keys, fallback) in [
+			("state=blocked:kind=permission", "Needs approval"),
+			("state=blocked:kind=question", "Has a question"),
+			("state=blocked:kind=auth", "Needs sign-in"),
+			("state=blocked", "Waiting for you"),
+			("state=error", "Failed"),
+			("state=working", "Working"),
+		] {
+			assert_eq!(line(&session(&report(keys, " On it ")).0), Some(own("On it")), "{keys}");
+			assert_eq!(line(&session(&report(keys, "")).0), Some(words(fallback)), "{keys}");
+		}
+		for keys in ["state=idle", "state=done"] {
+			assert_eq!(line(&session(&report(keys, "On it")).0), None, "{keys}");
+		}
+		assert_eq!(line(&session("\x1b]9;4;3\x07").0), Some(words("Working")), "OSC 9;4 progress");
+	}
+
+	/// A program that reports no status waits by its notification.
+	#[test]
+	fn an_unseen_notification_is_the_line() {
+		let (mut s, id) = session("");
+		s.record(id, Alert::Waiting, String::from("Build ready: Check the output"));
+		s.record(id, Alert::Bell, String::from("zsh"));
+		s.record(id, Alert::Waiting, String::from("Build ready: Check it"));
+		assert_eq!(line(&s), Some(own("Build ready: Check it")));
+		s.record(id, Alert::Waiting, String::new());
+		assert_eq!(line(&s), Some(words("Waiting for you")));
+		s.clear_alert(id);
+		assert_eq!(line(&s), None, "seen");
+	}
+
+	/// A failure holds past the prompt that follows it until it is seen.
+	#[test]
+	fn an_unseen_failure_keeps_its_line_after_the_program_left() {
+		let failed = report("state=error", "Rate limited") + "\x1b]133;A\x07$ ";
+		let (mut s, id) = session(&failed);
+		assert_eq!(line(&s), None, "seen");
+		s.record(id, Alert::Failed, String::from("Rate limited"));
+		assert_eq!(line(&s), Some(own("Rate limited")));
+	}
+
+	/// An unseen finish, marked as a card that keeps finishes marks it.
+	#[test]
+	fn an_agents_unseen_finish_is_the_line_and_a_commands_is_not() {
+		let finished = |msg: &str, alert| {
+			let (mut s, id) = session(&report("state=done", msg));
+			s.record(id, alert, String::from("detail"));
+			let mut deck = Deck::of(&s, &s.tabs[0]);
+			deck.cards[0].mark = Some(Mark::Done);
+			Line::of(&s, &deck).map(|l| (l.text, l.own))
+		};
+		assert_eq!(finished("4 files changed", Alert::Finished), Some(own("4 files changed")));
+		assert_eq!(finished("", Alert::Finished), Some(words("Finished")));
+		assert_eq!(finished("4 files changed", Alert::Done(0)), None);
+	}
+
+	#[test]
+	fn a_plain_command_has_no_line() {
+		let (mut s, id) = session("");
+		s.pane_mut(id).expect("the pane").commands.running =
+			Some(Running { line: "vim".into(), started: stencil_time::clock::instant() });
+		assert_eq!(Deck::of(&s, &s.tabs[0]).mark(), Some(Mark::Working));
+		assert_eq!(line(&s), None, "running");
+		s.pane_mut(id).expect("the pane").commands.running = None;
+		for (alert, mark) in [
+			(Alert::Done(1), Mark::Failed),
+			(Alert::Exited(130), Mark::Failed),
+			(Alert::Bell, Mark::Bell),
+		] {
+			s.record(id, alert, String::from("detail"));
+			assert_eq!(Deck::of(&s, &s.tabs[0]).mark(), Some(mark));
+			assert_eq!(line(&s), None, "{alert:?}");
+		}
+	}
+
+	/// The program's own record speaks before its jobs', a job's fills in for
+	/// one that says nothing, and only records in the shown state speak.
+	#[test]
+	fn the_root_record_speaks_first_then_the_newest_job_in_the_same_state() {
+		let root = report("state=working", "Refactoring");
+		let old = report("state=working:id=jobs/1", "Building");
+		let new = report("state=working:id=jobs/2", "Testing");
+		let mute = report("state=working:id=jobs/3", "");
+		let said = |reports: &[&str]| line(&session(&reports.concat()).0);
+		assert_eq!(said(&[&root, &old, &new]), Some(own("Refactoring")));
+		let silent = report("state=working", "");
+		assert_eq!(said(&[&old, &new, &mute, &silent]), Some(own("Testing")));
+
+		let blocked = report("state=blocked:kind=permission", "");
+		assert_eq!(said(&[&blocked, &new]), Some(words("Needs approval")), "a working job's text");
+		let asks = report("state=blocked:id=jobs/1:kind=question", "");
+		assert_eq!(said(&[&blocked, &asks]), Some(words("Needs approval")));
+		assert_eq!(said(&[&root, &asks]), Some(words("Has a question")));
+	}
 
 	#[test]
 	fn retained_icons_and_spoken_state_follow_independent_marks() {
@@ -376,7 +615,7 @@ mod tests {
 				content: Content::Bar {
 					faces,
 					sub: "",
-					activity: false,
+					said: false,
 					post: false,
 					peer: 0,
 					headed: false,

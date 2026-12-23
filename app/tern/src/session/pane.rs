@@ -1047,6 +1047,9 @@ pub struct PaneSignals {
 	pub since:        Option<jiff::Timestamp>,
 	/// Progress the program reported (OSC 9;4): state and percent.
 	pub progress:     Option<(ProgressState, u8)>,
+	/// Its program's status records as the tabs last read them, while
+	/// [`Settings::tab_activity`] shows what they say.
+	pub(super) told:  Records,
 }
 
 /// What views other than a pane's surface views read of its program's
@@ -1166,6 +1169,7 @@ impl Pane {
 				failure_seen: false,
 				since:        None,
 				progress:     None,
+				told:         Records::default(),
 			},
 			ended: None,
 			body: Body::Program,
@@ -1266,15 +1270,6 @@ impl Pane {
 	/// user. A sleeping pane's does not.
 	pub fn working(&self) -> bool {
 		!self.hibernated && self.state().is_some_and(State::under_way)
-	}
-
-	/// What its program says it is doing while [mid-work](Self::working):
-	/// its current status record's text ([`crate::attention::record_text`]).
-	pub fn activity(&self) -> Option<&str> {
-		if !self.working() {
-			return None;
-		}
-		crate::attention::record_text(self.status()?)
 	}
 
 	/// Whether it works: while the running command reports its status (omp
