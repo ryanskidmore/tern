@@ -440,16 +440,21 @@ impl Session {
 			return;
 		}
 		let tab = self.pane_tab(pane).map(|t| t.id);
-		let Some(p) = self.pane(pane) else {
+		let Some(p) = self.pane_mut(pane) else {
 			return;
 		};
+		// Not from the entries ([`Inbox::mark`]): a pane moved in from another
+		// window brings its mark without them.
+		if alert != Alert::Bell || p.signals.alert.is_none() {
+			p.signals.alert = Some(alert);
+		}
 		let detail = detail.unwrap_or_else(|| p.label());
 		if let (Alert::Bell, Some(tab)) = (alert, tab) {
 			self.inbox.ring(tab);
 		}
 		self.inbox.push(pane, alert, kind, detail);
-		self.remark(std::iter::once(pane));
 		self.call_parked(pane, alert);
+		self.version += 1;
 	}
 
 	/// Drops the inbox entry numbered `seq` (its pane keeps any other).
